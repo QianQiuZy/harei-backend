@@ -111,6 +111,60 @@ class Response:
         return self.body
 
 
+@pytest.mark.asyncio
+async def test_live_status_polls_only_first_room_and_waits_three_seconds_after_each_result(listener, monkeypatch):
+    room, short_id = 23058, 3
+    started = "2026-12-02 18:00:00"
+    def result(status, **fields):
+        return Response({"code": 0, "data": {"room_id": room, "short_id": short_id, "live_status": status, **fields}})
+
+    live = {"status": 1, "live_time": started, "title": "开播"}
+    offline = {"status": 0, "live_time": "0000-00-00 00:00:00", "title": ""}
+    cases = [
+        (result(1, live_time=started, title="开播"), live),
+        (Response(status=412), live),
+        (Response(error=TimeoutError()), live),
+        (Response({"code": -412, "data": {}}), live),
+        (Response({"code": 0, "data": {"room_id": 99, "live_status": 0}}), live),
+        (result(9), live),
+        (result(1, title="改题"), {**live, "title": "改题"}),
+        (result(2, live_time=started, title="轮播"), offline),
+        (result(0), offline),
+    ]
+    session = Mock()
+    session.get.side_effect = [response for response, _ in cases]
+    monkeypatch.setattr(listener, "aiohttp_session", session)
+    monkeypatch.setattr(listener, "ROOM_IDS", [short_id, 99])
+    waits = []
+
+    async def wait(seconds):
+        waits.append(seconds)
+        assert session.get.call_count == len(waits)
+        assert listener.live_status_snapshot() == cases[len(waits) - 1][1]
+        if len(waits) == len(cases):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(listener.asyncio, "sleep", wait)
+    with pytest.raises(asyncio.CancelledError):
+        await listener.monitor_live_status()
+    assert waits == [3] * len(cases)
+    for call in session.get.call_args_list:
+        assert call.args == ("https://api.live.bilibili.com/room/v1/Room/get_info",)
+        assert call.kwargs["params"] == {"room_id": short_id}
+
+
+def test_guard_dispatch_without_payment_fields_preserves_unknown_price(listener):
+    room = listener.GUARD_REPORT_ROOM_ID
+    command = {"cmd": "USER_TOAST_MSG_V2", "data": {
+        "sender_uinfo": {"uid": 7, "base": {"name": "主播观众"}},
+        "guard_info": {"guard_level": 3, "start_time": 1, "end_time": 2},
+        "gift_info": {"gift_id": 1}, "option": {"source": 0}, "toast_msg": "",
+    }}
+    listener.MyHandler().handle(types.SimpleNamespace(room_id=room), command)
+    event = listener.CAPTAIN_QUEUE.get_nowait()
+    assert (event.uid, event.ship_count, event.paid_price, event.is_paid) == ("7", 1, None, False)
+
+
 @pytest.mark.parametrize("now, expected", [
     (dt.datetime(2026, 10, 1), dt.datetime(2026, 10, 30, 23, 55)),
     (dt.datetime(2026, 10, 30, 23, 55), dt.datetime(2026, 10, 30, 23, 55)),

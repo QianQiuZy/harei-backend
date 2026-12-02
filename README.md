@@ -5,7 +5,7 @@
 
 ## 环境要求
 - Python 3.11+
-- MySQL 5.7.44、8.4.13 或 9.7.4，使用 InnoDB 和 utf8mb4。
+- MySQL 5.7.44、8.4.13.1 或 9.7.4.1，使用 InnoDB 和 utf8mb4。
 - Redis 6+
 - libheif
 
@@ -25,6 +25,14 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+## 安全待修
+
+**CVE-2026-137992（libexpat）** · 2026-11-29 核查。解析特制 XML 可能持续占用 CPU，导致拒绝服务。上游最新正式版 2.11.0 仍受影响，尚无包含修复的正式版。[上游发布记录](https://github.com/libexpat/libexpat/releases/latest) · [Debian 漏洞跟踪](https://security-tracker.debian.org/tracker/CVE-2026-137992)
+
+演出记录导入要求 `music:manage` 权限，舰礼单号导入要求 `admin` 权限。两个入口均使用 openpyxl 解析 XLSX，上传上限均为 5 MiB。当前仅可信人员上传表格，暂缓修复。扩大上传权限时须重新评估。
+
+本地后端容器的 Python 3.13.18 内置 Expat 2.9.0。含修复的 Python 构建或发行版回补可用后，更新实际提供 Expat 的运行时并重建后端环境。在目标环境用 `python -c "import pyexpat; print(pyexpat.EXPAT_VERSION)"` 核对加载版本，结合供应方补丁记录确认修复，再回归两项导入并关闭本条记录。
 
 ## 配置环境变量
 ```bash
@@ -55,9 +63,9 @@ BILI_BUVID3=
 BILI_DEVICE_FINGERPRINT=
 ```
 
-启动日志应依次出现“所有 UID 已成功获取”、“后台监听已启动”和“已连接房间”。`GET /live/status` 返回的是当前进程的内存状态，因此运行监听器时应使用单个 Uvicorn worker，避免多个进程重复连接和状态不一致。
+监听启动后，通过 `get_info?room_id=房间号` 查询 `BILI_ROOM_IDS` 中第一个房间的开播状态、开播时间和标题。每次请求结束后等待 3 秒再查，遇到 HTTP 412 或请求失败时保留最近一次有效状态。轮播按未开播处理。`GET /live/status` 读取当前进程的内存快照。运行监听器时使用单个 Uvicorn worker，避免多进程重复轮询与连接。
 
-项目根目录中的 `blivedm/` 是随服务部署的 vendored 副本；当前消息协议同步自 `VR_douchong/blivedm`，包括 `SEND_GIFT_V2` 支持。
+项目根目录中的 `blivedm/` 随服务部署，包含 `SEND_GIFT_V2` 多礼物解析。Harei 保留了 WebSocket 解压大小限制、初始化失败重试及上舰消息缺失付款字段时的处理。[同步来源：1.0.5-VR_douchong，dfa3edd](https://github.com/QianQiuZy/blivedm/tree/dfa3edda1f73a708128c4758b86ae24f76032f2f)
 
 ### 月底在舰名单与邮件
 

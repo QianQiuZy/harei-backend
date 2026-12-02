@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import asyncio
 import enum
 import json
@@ -13,10 +12,6 @@ import brotli
 from .. import handlers, utils
 
 logger = logging.getLogger('blivedm')
-
-USER_AGENT = (
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/102.0.0.0 Safari/537.36'
-)
 
 HEADER_STRUCT = struct.Struct('>I2H2I')
 MAX_DECODED_BYTES = 16 * 1024 * 1024
@@ -116,7 +111,7 @@ class WebSocketClientBase:
         else:
             self._session = session
             self._own_session = False
-            assert self._session.loop is asyncio.get_event_loop()  # noqa
+            assert self._session.loop is asyncio.get_event_loop()
 
         self._heartbeat_interval = heartbeat_interval
 
@@ -388,7 +383,7 @@ class WebSocketClientBase:
             await self._websocket.send_bytes(self._make_packet({}, Operation.HEARTBEAT))
         except (ConnectionResetError, aiohttp.ClientConnectionError) as e:
             logger.warning('room=%d _send_heartbeat() failed: %r', self.room_id, e)
-        except Exception:  # noqa
+        except Exception:
             logger.exception('room=%d _send_heartbeat() failed:', self.room_id)
 
     async def _on_ws_message(self, message: aiohttp.WSMessage):
@@ -406,7 +401,7 @@ class WebSocketClientBase:
         except AuthError:
             # 认证失败，让外层处理
             raise
-        except Exception:  # noqa
+        except Exception:
             logger.exception('room=%d _parse_ws_message() error:', self.room_id)
 
     async def _parse_ws_message(self, data: bytes, budget: int = MAX_DECODED_BYTES, depth: int = 0) -> int:

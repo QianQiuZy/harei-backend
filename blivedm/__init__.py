@@ -1,5 +1,4 @@
-# -*- coding: utf-8 -*-
-__version__ = '1.1.5-dev'
+__version__ = '1.0.5-VR_douchong'
 
-from .handlers import *
 from .clients import *
+from .handlers import *

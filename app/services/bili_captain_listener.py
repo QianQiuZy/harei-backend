@@ -22,7 +22,6 @@ from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
 import aiohttp
-from aiohttp import ContentTypeError
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from sqlalchemy import select
@@ -50,8 +49,6 @@ ROOM_IDS: list[int] = [1820703922]
 ROOM_ANCHORS = {1820703922: "花礼Harei"}
 ROOM_CLIENTS: Dict[int, blivedm.BLiveClient] = {}
 LAST_RECONNECT: Dict[int, datetime.datetime] = {}
-
-ROOM_UIDS: Dict[int, int] = {}
 
 LAST_STATUS: Dict[int, int] = {}
 LIVE_INFO: Dict[int, Dict[str, str]] = {}
@@ -197,7 +194,6 @@ USER_AGENT = (
     "Chrome/123.0.0.0 Safari/537.36"
 )
 
-LIVE_STATUS_API = "https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids"
 ROOM_INFO_API = "https://api.live.bilibili.com/room/v1/Room/get_info"
 GUARD_LIST_API = "https://api.live.bilibili.com/xlive/app-room/v2/guardTab/topListNew"
 GUARD_REPORT_RECEIVER = "harei0301@163.com"
@@ -208,142 +204,67 @@ GUARD_CACHE_TTL = 90 * 24 * 60 * 60
 GUARD_FETCH_ATTEMPTS = 3
 
 
-async def _fetch_room_uid(room_id: int) -> Optional[int]:
+def _live_start_time(value: object) -> str | None:
+    try:
+        if isinstance(value, (str, int)) and str(value).isdecimal() and int(value) > 0:
+            start = datetime.datetime.fromtimestamp(int(value), ZoneInfo("Asia/Shanghai"))
+        else:
+            start = datetime.datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+        return start.strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+async def _poll_live_status(room_id: int) -> None:
     if aiohttp_session is None:
-        logger.error("[RoomInfo] aiohttp_session 未初始化")
-        return None
-
-    url = f"{ROOM_INFO_API}?room_id={room_id}"
-    try:
-        async with aiohttp_session.get(
-            url,
-            timeout=5,
-            headers={"User-Agent": USER_AGENT, "Referer": "https://live.bilibili.com"},
-        ) as resp:
-            if resp.status != 200:
-                logger.warning("[RoomInfo] room_id=%s get_info HTTP %s", room_id, resp.status)
-                return None
-            try:
-                payload = await resp.json(content_type=None)
-            except ContentTypeError:
-                text = (await resp.text())[:200]
-                logger.warning("[RoomInfo] room_id=%s get_info 非 JSON，前 200 字：%s", room_id, text)
-                return None
-    except Exception as e:
-        logger.error("[RoomInfo] room_id=%s 请求异常: %s", room_id, e)
-        return None
-
-    data = payload.get("data") or {}
-    uid_raw = data.get("uid")
-    try:
-        uid = int(uid_raw)
-    except (TypeError, ValueError):
-        uid = 0
-
-    if uid:
-        return uid
-    logger.warning("[RoomInfo] room_id=%s uid 获取失败，原始值=%r", room_id, uid_raw)
-    return None
-
-
-async def init_uids_once(max_rounds: int = 5) -> None:
-    logger.info("[init] 开始初始化 UID（get_info）")
-    for round_idx in range(1, max_rounds + 1):
-        missing = [rid for rid in ROOM_IDS if rid not in ROOM_UIDS]
-        if not missing:
-            logger.info("[init] 所有 UID 已成功获取")
+        return
+    async with aiohttp_session.get(
+        ROOM_INFO_API, params={"room_id": room_id}, timeout=10,
+        headers={"User-Agent": USER_AGENT, "Referer": "https://live.bilibili.com"},
+    ) as resp:
+        if resp.status != 200:
+            logger.warning("[LiveStatus] room_id=%s get_info HTTP %s", room_id, resp.status)
             return
-        logger.info("[init] 第 %d/%d 轮获取 UID，待获取房间数=%d", round_idx, max_rounds, len(missing))
-        for room_id in missing:
-            uid = await _fetch_room_uid(room_id)
-            if uid:
-                ROOM_UIDS[room_id] = uid
-            await asyncio.sleep(0.3)
+        payload = await resp.json(content_type=None)
 
-    missing = [rid for rid in ROOM_IDS if rid not in ROOM_UIDS]
-    if missing:
-        logger.error("[init] 经过 %d 轮仍有 UID 获取失败，将在状态轮询中跳过: %s", max_rounds, missing)
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        logger.warning("[LiveStatus] room_id=%s get_info 响应失败", room_id)
+        return
+    info = payload.get("data")
+    if not isinstance(info, dict) or str(room_id) not in (str(info.get("room_id")), str(info.get("short_id"))):
+        logger.warning("[LiveStatus] room_id=%s get_info 房间信息无效", room_id)
+        return
+    raw_status = str(info.get("live_status"))
+    if raw_status not in ("0", "1", "2"):
+        return
+
+    previous = LAST_STATUS.get(room_id, 0)
+    status = int(raw_status == "1")
+    live_time = "0000-00-00 00:00:00"
+    title = ""
+    if status:
+        previous_info = LIVE_INFO.get(room_id, {}) if previous == 1 else {}
+        live_time = _live_start_time(info.get("live_time")) or previous_info.get("live_time", live_time)
+        title = info["title"] if isinstance(info.get("title"), str) else previous_info.get("title", "")
+    LAST_STATUS[room_id] = status
+    LIVE_INFO[room_id] = {"live_time": live_time, "title": title}
+    if status != previous:
+        if status:
+            logger.info("[LiveStatus] room_id=%s 上播 %s", room_id, live_time)
+        else:
+            logger.info("[LiveStatus] room_id=%s 下播", room_id)
 
 
-async def monitor_all_rooms_status() -> None:
-    while not ROOM_UIDS:
-        logger.info("[LiveStatus] 等待 UID 初始化...")
-        await asyncio.sleep(1)
-
-    logger.info("[LiveStatus] UID 初始化完成，可用房间数=%d，启动状态轮询", len(ROOM_UIDS))
-
-    for rid in ROOM_IDS:
-        LAST_STATUS.setdefault(rid, 0)
-        LIVE_INFO.setdefault(rid, {"live_time": "0000-00-00 00:00:00", "title": ""})
-
+async def monitor_live_status() -> None:
     while True:
-        try:
-            if aiohttp_session is None:
-                logger.error("[LiveStatus] aiohttp_session 未初始化")
-                await asyncio.sleep(3)
-                continue
-
-            params = [("uids[]", str(uid)) for uid in ROOM_UIDS.values()]
-            async with aiohttp_session.get(
-                LIVE_STATUS_API,
-                params=params,
-                timeout=10,
-                headers={"User-Agent": USER_AGENT, "Referer": "https://live.bilibili.com"},
-            ) as resp:
-                if resp.status != 200:
-                    logger.warning("[LiveStatus] HTTP %s", resp.status)
-                    await asyncio.sleep(3)
-                    continue
-                try:
-                    payload = await resp.json(content_type=None)
-                except ContentTypeError:
-                    text = (await resp.text())[:200]
-                    logger.warning("[LiveStatus] 非 JSON，前 200 字：%s", text)
-                    await asyncio.sleep(3)
-                    continue
-
-            data = payload.get("data") or {}
-            now = _now()
-
-            for room_id in ROOM_IDS:
-                uid = ROOM_UIDS.get(room_id)
-                info = data.get(str(uid)) if uid is not None else None
-                prev = LAST_STATUS.get(room_id, 0)
-
-                if not info or "live_status" not in info:
-                    # 沿用上一轮
-                    continue
-
-                raw_status = int(info.get("live_status", 0))
-                status = 0 if raw_status == 2 else raw_status
-                LAST_STATUS[room_id] = status
-
-                if status == 1:
-                    live_time_raw = info.get("live_time", 0)
-                    try:
-                        if isinstance(live_time_raw, (int, float)) or str(live_time_raw).isdigit():
-                            start_dt = datetime.datetime.fromtimestamp(int(live_time_raw))
-                        else:
-                            start_dt = now
-                    except (ValueError, OSError, OverflowError):
-                        start_dt = now
-
-                    raw_title = info.get("title") or ""
-                    LIVE_INFO[room_id]["live_time"] = start_dt.strftime("%Y-%m-%d %H:%M:%S")
-                    LIVE_INFO[room_id]["title"] = raw_title
-
-                    if prev == 0:
-                        logger.info("[LiveStatus] room_id=%s 上播 %s", room_id, LIVE_INFO[room_id]["live_time"])
-                else:
-                    LIVE_INFO[room_id]["live_time"] = "0000-00-00 00:00:00"
-                    LIVE_INFO[room_id]["title"] = ""
-                    if prev == 1:
-                        logger.info("[LiveStatus] room_id=%s 下播", room_id)
-
-        except Exception as e:
-            logger.error("[LiveStatus] 调用异常: %s", e)
-
+        if ROOM_IDS:
+            room_id = ROOM_IDS[0]
+            try:
+                await _poll_live_status(room_id)
+            except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                logger.warning("[LiveStatus] room_id=%s get_info 请求失败 error=%s", room_id, type(exc).__name__)
         await asyncio.sleep(3)
+
 
 @dataclass(slots=True)
 class CaptainEvent:
@@ -1095,17 +1016,12 @@ async def bootstrap() -> None:
 
     init_session()
 
-    try:
-        await init_uids_once()
-    except Exception as e:
-        logger.error("[bili] init_uids_once 失败: %s", e)
-
     loop = asyncio.get_running_loop()
     _tasks.extend(
         [
             loop.create_task(captain_writer_worker(), name="bili:cpt_writer"),
             loop.create_task(run_clients_loop(), name="bili:clients"),
-            loop.create_task(monitor_all_rooms_status(), name="bili:live_status"),
+            loop.create_task(monitor_live_status(), name="bili:live_status"),
             loop.create_task(reconnect_scheduler(), name="bili:reconnect"),
             loop.create_task(guard_report_scheduler(), name="bili:guard_report"),
         ]

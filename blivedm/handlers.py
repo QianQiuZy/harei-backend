@@ -1,16 +1,16 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import logging
 from typing import *
+from typing import ClassVar
 
 from .clients import ws_base
 from .models import open_live as open_models
-from .models import send_gift_v2, web as web_models
+from .models import web as web_models
 
 __all__ = (
-    'HandlerInterface',
     'BaseHandler',
+    'HandlerInterface',
 )
 
 logger = logging.getLogger('blivedm')
@@ -21,15 +21,20 @@ if _interact_word_message_cls is None:
 
 logged_unknown_cmds = {
     'COMBO_SEND',
+    'DM_INTERACTION',
     'ENTRY_EFFECT',
     'HOT_RANK_CHANGED',
     'HOT_RANK_CHANGED_V2',
+    'LIKE_INFO_V3_CLICK',
+    'LIKE_INFO_V3_UPDATE',
     'LIVE',
     'LIVE_INTERACTIVE_GAME',
+    'LOG_IN_NOTICE',
     'NOTICE_MSG',
     'ONLINE_RANK_COUNT',
     'ONLINE_RANK_TOP3',
     'ONLINE_RANK_V2',
+    'ONLINE_RANK_V3',
     'PK_BATTLE_END',
     'PK_BATTLE_FINAL_PROCESS',
     'PK_BATTLE_PROCESS',
@@ -37,11 +42,17 @@ logged_unknown_cmds = {
     'PK_BATTLE_SETTLE',
     'PK_BATTLE_SETTLE_USER',
     'PK_BATTLE_SETTLE_V2',
+    'POPULAR_RANK_CHANGED',
+    'POPULARITY_RED_POCKET_START',
+    'POPULARITY_RED_POCKET_V2_WINNER_LIST',
+    'POPULARITY_RED_POCKET_WINNER_LIST',
     'PREPARING',
+    'RANK_CHANGED_V2',
     'ROOM_REAL_TIME_MESSAGE_UPDATE',
     'STOP_LIVE_ROOM_LIST',
     'SUPER_CHAT_MESSAGE_JPN',
     'USER_TOAST_MSG',
+    'WATCHED_CHANGE',
     'WIDGET_BANNER',
 }
 """已打日志的未知cmd"""
@@ -62,7 +73,7 @@ class HandlerInterface:
 
 
 def _make_msg_callback(method_name, message_cls):
-    def callback(self: 'BaseHandler', client: ws_base.WebSocketClientBase, command: dict):
+    def callback(self: BaseHandler, client: ws_base.WebSocketClientBase, command: dict):
         method = getattr(self, method_name)
         return method(client, message_cls.from_command(command['data']))
     return callback
@@ -88,21 +99,27 @@ class BaseHandler(HandlerInterface):
 
     def __send_gift_v2_callback(self, client: ws_base.WebSocketClientBase, command):
         try:
-            message = send_gift_v2.SendGiftV2Message.from_command(command['data'])
-        except send_gift_v2.SendGiftV2DecodeError:
+            messages = web_models.SendGiftV2Message.from_command(command['data'])
+        except web_models.SendGiftV2DecodeError:
             logger.warning('room=%d invalid SEND_GIFT_V2 payload', client.room_id)
             return
-        return self._on_gift(client, message)
+        for message in messages:
+            self._on_gift(client, message)
 
-    _CMD_CALLBACK_DICT: Dict[
-        str,
-        Optional[Callable[
-            ['BaseHandler', ws_base.WebSocketClientBase, dict],
-            Any
-        ]]
-    ]
-    """cmd -> 处理回调"""
-    _CMD_CALLBACK_DICT = {
+    def __room_event_callback(self, client, command):
+        return self._on_room_event(client, web_models.RoomEventMessage.from_command(command))
+
+    def __red_pocket_v2_new_callback(self, client, command):
+        try:
+            message = web_models.PopularityRedPocketV2NewMessage.from_command(command.get('data'))
+        except (TypeError, ValueError):
+            logger.warning('room=%s invalid POPULARITY_RED_POCKET_V2_NEW payload', client.room_id)
+            return
+        return self._on_red_pocket_v2_new(client, message)
+
+    _CMD_CALLBACK_DICT: ClassVar[Dict[str, Optional[Callable[
+        [BaseHandler, ws_base.WebSocketClientBase, dict], Any
+    ]]]] = {
         # 收到心跳包，这是blivedm自造的消息，原本的心跳包格式不一样
         '_HEARTBEAT': _make_msg_callback('_on_heartbeat', web_models.HeartbeatMessage),
         # 弹幕
@@ -112,6 +129,66 @@ class BaseHandler(HandlerInterface):
         # 礼物
         'SEND_GIFT': _make_msg_callback('_on_gift', web_models.GiftMessage),
         'SEND_GIFT_V2': __send_gift_v2_callback,
+        'POPULARITY_RED_POCKET_V2_NEW': __red_pocket_v2_new_callback,
+        # 已识别的 Web 房间通知，共用保留原始字段的回调。
+        **dict.fromkeys((
+            'ANCHOR_LOTTERY_ACTIVITY',
+            'ANCHOR_LOT_AWARD',
+            'ANCHOR_LOT_CHECKSTATUS',
+            'ANCHOR_LOT_END',
+            'ANCHOR_LOT_NOTICE',
+            'ANCHOR_LOT_START',
+            'BENEFIT_CARD_CLEAN',
+            'CHG_RANK_REFRESH',
+            'COMMON_ANIMATION',
+            'DANMU_ACTIVITY_CONFIG',
+            'DANMU_AGGREGATION',
+            'FLOW_REWARD_CARD',
+            'FULL_SCREEN_MASK_OPEN',
+            'FULL_SCREEN_SPECIAL_EFFECT',
+            'GIFT_COMBO',
+            'GIFT_PANEL_PLAN',
+            'GOTO_BUY_FLOW',
+            'GUARD_FAME_GLORY_EVENT',
+            'GUARD_HONOR_THOUSAND',
+            'HOT_ROOM_NOTIFY',
+            'INTERACTIVE_USER',
+            'LIKE_GUIDE_USER',
+            'LIKE_INFO_V3_NOTICE',
+            'LIVE_ANI_RES_UPDATE',
+            'LIVE_INTERACT_GAME_STATE_CHANGE',
+            'LIVE_MULTI_VIEW_EVENT_CHANGE',
+            'LIVE_MULTI_VIEW_NEW_INFO',
+            'LIVE_OPEN_PLATFORM_GAME',
+            'OTHER_SLICE_LOADING_RESULT',
+            'PANEL_INTERACTIVE_NOTIFY_CHANGE',
+            'PLAYURL_RELOAD',
+            'PLAYURL_RELOAD_MASTER',
+            'POPULARITY_RANK_TAB_CHG',
+            'POPULARITY_RED_POCKET_NEW',
+            'POPULARITY_RED_POCKET_V2_START',
+            'RADIO_BACKGROUND',
+            'RANK_CHANGED',
+            'RANK_REM',
+            'RECALL_DANMU_MSG',
+            'REVENUE_DISPLAY_EFFECT',
+            'RING_STATUS_CHANGE',
+            'RING_STATUS_CHANGE_V2',
+            'ROOM_CHANGE',
+            'ROOM_SKIN_MSG',
+            'SHOPPING_CART_SHOW',
+            'SUPER_CHAT_ENTRANCE',
+            'SYS_MSG',
+            'TRADING_SCORE',
+            'VOICE_CHAT_UPDATE',
+            'VOICE_JOIN_LIST',
+            'VOICE_JOIN_ROOM_COUNT_INFO',
+            'VOICE_JOIN_SWITCH',
+            'VOICE_JOIN_SWITCH_V2',
+            'WIDGET_GIFT_STAR_PROCESS_V2',
+            'WIDGET_WISH_INFO',
+            'WIDGET_WISH_INFO_V2',
+        ), __room_event_callback),
         # 上舰
         'GUARD_BUY': _make_msg_callback('_on_buy_guard', web_models.GuardBuyMessage),
         # 另一个上舰消息
@@ -182,6 +259,15 @@ class BaseHandler(HandlerInterface):
 
     def _on_gift(self, client: ws_base.WebSocketClientBase, message: web_models.GiftMessage):
         """礼物"""
+
+    def _on_room_event(self, client: ws_base.WebSocketClientBase, message: web_models.RoomEventMessage):
+        """已识别的房间通知，通过 message.cmd 区分命令。"""
+
+    def _on_red_pocket_v2_new(
+        self, client: ws_base.WebSocketClientBase,
+        message: web_models.PopularityRedPocketV2NewMessage,
+    ):
+        """红包创建通知；消息模型提供原始字段、红包类型及对应数量。"""
 
     def _on_buy_guard(self, client: ws_base.WebSocketClientBase, message: web_models.GuardBuyMessage):
         """上舰"""

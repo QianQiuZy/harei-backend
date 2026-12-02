@@ -1,21 +1,31 @@
-# -*- coding: utf-8 -*-
 import base64
+import binascii
 import dataclasses
 import json
+import logging
 from typing import *
+
+import pure_protobuf.annotations as pb_anno
+import pure_protobuf.message as pb_msg
 
 from . import pb
 
+logger = logging.getLogger(__name__)
+
 __all__ = (
-    'HeartbeatMessage',
+    'CommonNoticeDanmakuMessage',
     'DanmakuMessage',
     'GiftMessage',
     'GuardBuyMessage',
-    'SuperChatMessage',
-    'SuperChatDeleteMessage',
+    'HeartbeatMessage',
     'InteractWordMessage',
     'InteractWordV2Message',
-    'CommonNoticeDanmakuMessage',
+    'PopularityRedPocketV2NewMessage',
+    'RoomEventMessage',
+    'SendGiftV2DecodeError',
+    'SendGiftV2Message',
+    'SuperChatDeleteMessage',
+    'SuperChatMessage',
 )
 
 
@@ -32,6 +42,110 @@ class HeartbeatMessage:
     def from_command(cls, data: dict):
         return cls(
             popularity=data['popularity'],
+        )
+
+
+@dataclasses.dataclass
+class RoomEventMessage:
+    """Web 房间通知。data 保留原始 JSON 类型，raw 保留带后缀的命令和全部顶层字段。"""
+
+    cmd: str
+    data: Any
+    room_id: Optional[int]
+    send_time: Optional[int]
+    msg_id: Optional[str]
+    raw: dict = dataclasses.field(repr=False)
+
+    @classmethod
+    def from_command(cls, command: dict):
+        cmd = command['cmd'].partition(':')[0]
+        if 'data' in command:
+            data = command['data']
+        else:
+            # SYS_MSG 和 ROOM_SKIN_MSG 直接把消息字段放在顶层。
+            data = {key: value for key, value in command.items() if key != 'cmd'}
+
+        room_id = command.get('room_id', command.get('roomid'))
+        if room_id is None and isinstance(data, dict):
+            room_id = data.get('room_id', data.get('roomid'))
+        if isinstance(room_id, str) and room_id.isascii() and room_id.isdecimal():
+            try:
+                room_id = int(room_id)
+            except ValueError:
+                room_id = None
+        return cls(
+            cmd=cmd,
+            data=data,
+            room_id=room_id if type(room_id) is int else None,
+            send_time=command.get('send_time'),
+            msg_id=command.get('msg_id'),
+            raw=command,
+        )
+
+
+@dataclasses.dataclass
+class PopularityRedPocketV2NewMessage:
+    """POPULARITY_RED_POCKET_V2_NEW, preserving protocol prices and seconds."""
+
+    lot_id: int = 0
+    start_time: int = 0
+    current_time: int = 0
+    wait_num: int = 0
+    wait_num_v2: int = 0
+    uid: int = 0
+    uname: str = ''
+    action: str = ''
+    num: int = 1
+    gift_id: int = 0
+    gift_name: str = ''
+    price: int = 0
+    name_color: str = ''
+    medal_info: Optional[dict] = None
+    wealth_level: int = 0
+    group_medal: Optional[dict] = None
+    is_mystery: bool = False
+    sender_info: Optional[dict] = None
+    gift_icon: str = ''
+    rp_type: int = 0
+
+    @property
+    def pocket_type(self) -> Optional[str]:
+        return {0: 'gift', 2: 'guard', 3: 'battery'}.get(self.rp_type)
+
+    @property
+    def guard_num(self) -> Optional[int]:
+        if self.rp_type != 2:
+            return None
+        return {9805: 5, 19610: 10, 39220: 20, 98050: 50}.get(self.price)
+
+    @property
+    def battery_num(self) -> Optional[int]:
+        return self.price if self.rp_type == 3 else None
+
+    @property
+    def gift_num(self) -> Optional[int]:
+        return self.price if self.rp_type == 0 else None
+
+    @classmethod
+    def from_command(cls, data: dict):
+        if not isinstance(data, dict):
+            raise ValueError('Invalid red pocket payload')
+        for key in ('lot_id', 'start_time', 'rp_type', 'price'):
+            value = data.get(key)
+            minimum = 1 if key in ('lot_id', 'start_time') else 0
+            if type(value) is not int or value < minimum:
+                raise ValueError('Invalid red pocket field: ' + key)
+        return cls(
+            lot_id=data['lot_id'], start_time=data['start_time'],
+            current_time=data.get('current_time', 0), wait_num=data.get('wait_num', 0),
+            wait_num_v2=data.get('wait_num_v2', 0), uid=data.get('uid', 0),
+            uname=data.get('uname', ''), action=data.get('action', ''),
+            num=data.get('num', 1), gift_id=data.get('gift_id', 0),
+            gift_name=data.get('gift_name', ''), price=data['price'],
+            name_color=data.get('name_color', ''), medal_info=data.get('medal_info'),
+            wealth_level=data.get('wealth_level', 0), group_medal=data.get('group_medal'),
+            is_mystery=data.get('is_mystery', False), sender_info=data.get('sender_info'),
+            gift_icon=data.get('gift_icon', ''), rp_type=data['rp_type'],
         )
 
 
@@ -307,6 +421,11 @@ class GiftMessage:
     medal_ruid: int = 0
     """勋章主播ID"""
 
+    is_blind_box: Optional[bool] = None
+    """明确的盲盒标记；None 兼容未经过协议解析的旧调用方"""
+    blind_cost_coin: Optional[int] = None
+    """盲盒总成本（瓜子），独立于礼物流水；None 表示成本未知"""
+
     @classmethod
     def from_command(cls, data: dict):
         medal_info = data.get('medal_info', None)
@@ -324,7 +443,7 @@ class GiftMessage:
         def _to_int(v, default=0) -> int:
             try:
                 return int(v)
-            except Exception:
+            except (TypeError, ValueError, OverflowError):
                 return default
 
         price = _to_int(data.get('price'), 0)
@@ -364,7 +483,132 @@ class GiftMessage:
             medal_name=medal_name,
             medal_room_id=medal_room_id,
             medal_ruid=medal_ruid,
+            is_blind_box=is_blind_box,
+            blind_cost_coin=total_coin if is_blind_box and total_coin > 0 else None,
         )
+
+
+class SendGiftV2Command(TypedDict):
+    pb: str
+
+
+class SendGiftV2DecodeError(ValueError):
+    pass
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class MedalInfo(pb_msg.BaseMessage):
+    anchor_uid: Annotated[int, pb_anno.Field(1)] = 0
+    medal_level: Annotated[int, pb_anno.Field(5)] = 0
+    medal_name: Annotated[str, pb_anno.Field(6)] = ''
+    guard_level: Annotated[int, pb_anno.Field(11)] = 0
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class BlindGift(pb_msg.BaseMessage):
+    gift_action: Annotated[int, pb_anno.Field(1)] = 0
+    original_gift_id: Annotated[int, pb_anno.Field(2)] = 0
+    original_gift_name: Annotated[str, pb_anno.Field(3)] = ''
+    action: Annotated[str, pb_anno.Field(5)] = ''
+    blind_price: Annotated[int, pb_anno.Field(6)] = 0
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class GiftEffect(pb_msg.BaseMessage):
+    img_basic: Annotated[str, pb_anno.Field(1)] = ''
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class GiftData(pb_msg.BaseMessage):
+    gift_id: Annotated[int, pb_anno.Field(1)] = 0
+    gift_name: Annotated[str, pb_anno.Field(2)] = ''
+    num: Annotated[int, pb_anno.Field(3)] = 0
+    gift_type: Annotated[int, pb_anno.Field(4)] = 0
+    price: Annotated[int, pb_anno.Field(5)] = 0
+    total_coin: Annotated[int, pb_anno.Field(6)] = 0
+    discount_price: Annotated[int, pb_anno.Field(7)] = 0
+    coin_type: Annotated[str, pb_anno.Field(8)] = ''
+    tid: Annotated[str, pb_anno.Field(9)] = ''
+    timestamp: Annotated[int, pb_anno.Field(10)] = 0
+    rnd: Annotated[str, pb_anno.Field(12)] = ''
+    action: Annotated[str, pb_anno.Field(18)] = ''
+    effect: Annotated[GiftEffect, pb_anno.Field(35)] = dataclasses.field(
+        default_factory=GiftEffect
+    )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SendGiftV2(pb_msg.BaseMessage):
+    uid: Annotated[int, pb_anno.Field(1)] = 0
+    uname: Annotated[str, pb_anno.Field(2)] = ''
+    face: Annotated[str, pb_anno.Field(3)] = ''
+    medal: Annotated[MedalInfo, pb_anno.Field(8)] = dataclasses.field(
+        default_factory=MedalInfo
+    )
+    blind: Annotated[BlindGift, pb_anno.Field(9)] = dataclasses.field(
+        default_factory=BlindGift
+    )
+    gift: Annotated[list[GiftData], pb_anno.Field(10)] = dataclasses.field(
+        default_factory=list
+    )
+
+
+class SendGiftV2Message:
+    @classmethod
+    def from_command(cls, data: SendGiftV2Command) -> tuple[GiftMessage, ...]:
+        try:
+            proto = SendGiftV2.loads(base64.b64decode(data['pb'], validate=True))
+        except (binascii.Error, EOFError, KeyError, TypeError, ValueError) as exc:
+            raise SendGiftV2DecodeError from exc
+
+        if not proto.gift:
+            raise SendGiftV2DecodeError
+
+        blind = proto.blind
+        is_blind_box = bool(blind.original_gift_id or blind.original_gift_name)
+        messages: list[GiftMessage] = []
+        for gift in proto.gift:
+            if gift.gift_id <= 0 or gift.num <= 0 or not gift.gift_name:
+                raise SendGiftV2DecodeError
+            total_price = gift.price * gift.num if is_blind_box or (gift.num != 1 and gift.total_coin > 0) else gift.total_coin
+            total_coin = gift.total_coin if is_blind_box else total_price
+            blind_cost_coin = None
+            if is_blind_box:
+                if blind.blind_price > 0:
+                    blind_cost_coin = blind.blind_price * gift.num
+                else:
+                    blind_cost_coin = gift.total_coin if gift.total_coin > 0 else None
+                    logger.warning(
+                        'SEND_GIFT_V2 blind-box price missing; legacy cost fallback gift_id=%d',
+                        gift.gift_id,
+                    )
+            messages.append(
+                GiftMessage(
+                    gift_name=gift.gift_name,
+                    num=gift.num,
+                    uname=proto.uname,
+                    face=proto.face,
+                    guard_level=proto.medal.guard_level,
+                    uid=proto.uid,
+                    timestamp=gift.timestamp,
+                    gift_id=gift.gift_id,
+                    gift_type=gift.gift_type,
+                    gift_img_basic=gift.effect.img_basic,
+                    action=gift.action,
+                    price=gift.price,
+                    rnd=gift.rnd,
+                    coin_type=gift.coin_type,
+                    total_coin=total_coin,
+                    total_price=total_price,
+                    tid=gift.tid,
+                    medal_level=proto.medal.medal_level,
+                    medal_name=proto.medal.medal_name,
+                    medal_ruid=proto.medal.anchor_uid,
+                    is_blind_box=is_blind_box,
+                    blind_cost_coin=blind_cost_coin,
+                )
+            )
+        return tuple(messages)
 
 
 @dataclasses.dataclass
@@ -664,7 +908,8 @@ class InteractWordV2Message:
     def from_command(cls, data: dict):
         try:
             proto = pb.InteractWordV2.loads(base64.b64decode(data['pb']))
-        except Exception:
+        except Exception as exc:
+            logger.exception("[InteractWordV2] decode failed error_type=%s", type(exc).__name__, exc_info=False)
             return cls(
                 uid=data.get('uid', 0),
                 username=data.get('uname') or data.get('username', ''),

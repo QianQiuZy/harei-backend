@@ -13,7 +13,7 @@ services:
       - ./migrations:/schema-upgrades:ro
       - db-config:/db-config
   mysql:
-    image: mysql:8.4.13
+    image: mysql:8.4.13.1
     restart: unless-stopped
     depends_on:
       prepare: {condition: service_completed_successfully}
@@ -34,7 +34,7 @@ services:
       timeout: 3s
       retries: 60
   schema:
-    image: mysql:8.4.13
+    image: mysql:8.4.13.1
     network_mode: service:mysql
     depends_on:
       mysql: {condition: service_healthy}
@@ -46,7 +46,7 @@ services:
         export MYSQL_PWD="$$(cat /db-config/password)"
         mysql --protocol=TCP --host=127.0.0.1 --user="$$(cat /db-config/user)" --database="$$(cat /db-config/database)" < /db-config/schema.sql
   redis:
-    image: redis:8.0.5
+    image: redis:8.12.0
     network_mode: service:mysql
     restart: unless-stopped
     command: ["redis-server", "--bind", "127.0.0.1", "--appendonly", "yes"]
