@@ -635,13 +635,17 @@ def _send_guard_report_email(
         msg["Cc"] = ",".join(cc_list)
     msg.attach(MIMEText(body, "plain", "utf-8"))
 
-    for file_path in (guard_file_path, captain_file_path):
+    for file_path, attachment_name in (
+        (guard_file_path, f"guard_roster_{month}.xlsx"),
+        (captain_file_path, captain_file_path.name),
+    ):
         with file_path.open("rb") as f:
             attachment = MIMEApplication(
                 f.read(),
                 _subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                name=attachment_name,
             )
-        attachment.add_header("Content-Disposition", "attachment", filename=file_path.name)
+        attachment.add_header("Content-Disposition", "attachment", filename=attachment_name)
         msg.attach(attachment)
 
     send_gift_message(settings, msg, [GUARD_REPORT_RECEIVER, *cc_list])

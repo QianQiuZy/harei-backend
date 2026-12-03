@@ -536,7 +536,7 @@ async def test_failed_email_is_not_marked_sent(listener):
 
 def test_smtp_message_counts_attachments_and_cc(listener, monkeypatch):
     from email import policy
-    from email.parser import Parser
+    from email.parser import BytesParser
     from pydantic import SecretStr
 
     settings = types.SimpleNamespace(gift_smtp_host="smtp.example.invalid", gift_smtp_port=465,
@@ -560,12 +560,15 @@ def test_smtp_message_counts_attachments_and_cc(listener, monkeypatch):
     server.login.assert_called_once_with(settings.gift_email_from, "test-only")
     envelope = server.send_message.call_args
     assert envelope.kwargs == {"from_addr": settings.gift_email_from, "to_addrs": [listener.GUARD_REPORT_RECEIVER, "cc@example.invalid"]}
-    msg = Parser(policy=policy.default).parsestr(envelope.args[0].as_string())
+    msg = BytesParser(policy=policy.default).parsebytes(envelope.args[0].as_bytes(policy=policy.SMTP))
     assert str(msg["From"]) == settings.gift_email_from
     assert "在舰列表人数：2 人" in msg.get_body().get_content()
     assert "上舰记录数量：0 条" in msg.get_body().get_content()
     attachments = list(msg.iter_attachments())
-    assert [a.get_filename() for a in attachments] == [guard.name, captain.name]
+    assert guard.name == "202611在舰列表.xlsx"
+    expected_names = ["guard_roster_202611.xlsx", "captains_202611.xlsx"]
+    assert [a.get_param("filename", header="Content-Disposition") for a in attachments] == expected_names
+    assert [a.get_param("name") for a in attachments] == expected_names
     assert attachments[0].get_payload(decode=True) == guard.read_bytes()
     assert attachments[1].get_payload(decode=True) == captain.read_bytes()
 
